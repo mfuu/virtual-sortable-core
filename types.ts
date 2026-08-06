@@ -7,9 +7,9 @@ import Sortable, {
 
 export type Func = (...args: any[]) => any;
 
-export type SIZETYPE = 'INIT' | 'FIXED' | 'DYNAMIC';
+export type SizeType = 'INIT' | 'FIXED' | 'DYNAMIC';
 
-export type DIRECTION = 'FRONT' | 'BEHIND' | 'STATIONARY';
+export type Direction = 'FRONT' | 'BEHIND' | 'STATIONARY';
 
 export type MethodNames<T> = {
   [P in keyof T]: T[P] extends (...args: any[]) => any ? P : never;
@@ -23,6 +23,13 @@ export type OptionMethodNames<T> = {
   [P in keyof T]: NonNullable<T[P]> extends (...args: any[]) => any ? P : never;
 }[keyof T];
 
+export interface Anchor<T> {
+  key: T;
+  newStart: number;
+  oldStart: number;
+  oldSizes: Map<T, number>;
+}
+
 export interface Range {
   start: number;
   end: number;
@@ -34,7 +41,7 @@ export interface ScrollEvent {
   top: boolean;
   bottom: boolean;
   offset: number;
-  direction: DIRECTION;
+  direction: Direction;
 }
 
 export interface VirtualOptions<T> {
@@ -91,4 +98,4 @@ export interface SortableOptions<T> {
   onUnchoose?: (event: SortableEvent) => void;
 }
 
-export type Options<T> = SortableOptions<T> & VirtualOptions<T>;
+export type CoreOptions<T> = SortableOptions<T> & VirtualOptions<T>;

@@ -1,16 +1,16 @@
-import Sortable, { type SortableOptions as DndOptions, type SortableEvent } from 'sortable-dnd';
+import Sortable, { type SortableEvent, type SortableOptions } from 'sortable-dnd';
 import type {
+  CoreOptions,
   DropEvent,
   MethodNames,
   MethodType,
   OptionMethodNames,
-  Options,
   Range,
   ScrollEvent,
   VirtualOptions,
 } from './types';
-import { Virtual } from './Virtual';
 import { isEqual } from './utils';
+import { Virtual } from './Virtual';
 
 const SortableAttrs = [
   'delay',
@@ -44,16 +44,16 @@ const VirtualAttrs = [
   'throttleTime',
 ];
 
-class VirtualSortable<T> {
+class CoreService<T> {
   private el: HTMLElement;
-  private options: Options<T>;
-  private removeDraggedEl: boolean;
+  private options: CoreOptions<T>;
+  private removeDraggedEl: boolean = false;
 
-  public virtual: Virtual<T>;
-  public sortable: Sortable;
-  public sortableState: 'dragging' | 'choosing' | '';
+  public virtual!: Virtual<T>;
+  public sortable!: Sortable;
+  public sortableState: 'dragging' | 'choosing' | '' = '';
 
-  constructor(el: HTMLElement, options: Options<T>) {
+  constructor(el: HTMLElement, options: CoreOptions<T>) {
     this.el = el;
     this.options = options;
 
@@ -66,7 +66,7 @@ class VirtualSortable<T> {
     this.sortable.destroy();
   }
 
-  public option<K extends keyof Options<T>>(key: K, value: Options<T>[K]) {
+  public option<K extends keyof CoreOptions<T>>(key: K, value: CoreOptions<T>[K]) {
     this.options[key] = value;
 
     if (VirtualAttrs.includes(key) || key === 'uniqueKeys') {
@@ -74,11 +74,11 @@ class VirtualSortable<T> {
     }
 
     if (SortableAttrs.includes(key)) {
-      this.sortable.option(key as keyof DndOptions, value);
+      this.sortable.option(key as keyof SortableOptions, value);
     }
   }
 
-  public call<K extends MethodNames<Virtual<T>>>(
+  public dispatchVirtualEvent<K extends MethodNames<Virtual<T>>>(
     method: K,
     ...args: Parameters<MethodType<Virtual<T>, K>>
   ): ReturnType<MethodType<Virtual<T>, K>> {
@@ -86,7 +86,7 @@ class VirtualSortable<T> {
       const func = this.virtual[method];
 
       if (typeof func === 'function') {
-        return func.apply(this.virtual, args);
+        return (func as any).apply(this.virtual, args);
       }
 
       throw new Error(`Property ${String(method)} is not a function on Virtual.`);
@@ -246,20 +246,19 @@ class VirtualSortable<T> {
   }
 
   private dispatchEvent<
-    K extends OptionMethodNames<Options<T>> & ('onDrag' | 'onDrop' | 'onScroll' | 'onUpdate')
-  >(name: K, ...args: Parameters<NonNullable<Options<T>[K]>>) {
+    K extends OptionMethodNames<CoreOptions<T>> & ('onDrag' | 'onDrop' | 'onScroll' | 'onUpdate')
+  >(name: K, ...args: Parameters<NonNullable<CoreOptions<T>[K]>>) {
     // call only when the option exists
     if (name in this.options) {
       const func = this.options[name];
 
       if (typeof func === 'function') {
-        return func.apply(this, args);
+        return (func as any).apply(this, args);
       }
     }
   }
 }
 
-export * from './utils';
 export * from './types';
-
-export { Virtual, SortableAttrs, VirtualAttrs, VirtualSortable };
+export * from './utils';
+export { SortableAttrs, Virtual, VirtualAttrs, CoreService };

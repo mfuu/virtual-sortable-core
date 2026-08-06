@@ -1,9 +1,10 @@
+import Sortable from 'sortable-dnd';
 import type { Func } from './types';
 
 export function throttle(fn: Func, wait: number) {
-  let timer: NodeJS.Timeout | null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
 
-  const result = function (this: unknown, ...args: any[]) {
+  const result = function (this: unknown, ...args: Parameters<Func>) {
     if (timer) return;
 
     if (wait <= 0) {
@@ -28,7 +29,7 @@ export function throttle(fn: Func, wait: number) {
 
 export function debounce(fn: Func, wait: number) {
   const throttled = throttle(fn, wait);
-  const result = function (this: unknown, ...args: any[]) {
+  const result = function (this: unknown, ...args: Parameters<Func>) {
     throttled['cancel']();
     throttled.apply(this, args);
   };
@@ -54,12 +55,14 @@ export function isEqual(a: any, b: any) {
   return a == b;
 }
 
-export function getDataKey(item: any, dataKey: string | string[]) {
+export function getDataKey(item: any, dataKey: any | any[]) {
   return (
     !Array.isArray(dataKey) ? dataKey.replace(/\[/g, '.').replace(/\]/g, '.').split('.') : dataKey
-  ).reduce((o, k) => (o || {})[k], item);
+  ).reduce((o: any, k: string) => (o || {})[k], item);
 }
 
 export function elementIsDocumentOrWindow(element: HTMLElement | Document | Window) {
   return (element instanceof Document && element.nodeType === 9) || element instanceof Window;
 }
+
+export const SortableUtils = Sortable.utils;

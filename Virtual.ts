@@ -207,19 +207,7 @@ export class Virtual<T> {
     }
 
     if (this.sizeType === 'DYNAMIC') {
-      // Initial average calculation once we have measured a full page of items
-      if (!this.averageSize && this.sizes.size === this.options.keeps) {
-        this.updateAverageSize();
-      }
-
-      // Subsequent updates in keeps-sized batches, locked to non-FRONT scrolling to avoid jumps
-      if (
-        this.averageSize &&
-        this.direction !== 'FRONT' &&
-        this.sizes.size % this.options.keeps === 0
-      ) {
-        this.updateAverageSize();
-      }
+      this.updateAverageSize();
     }
   }
 
@@ -465,12 +453,20 @@ export class Virtual<T> {
 
     let offset = 0;
     if (scroller && wrapper) {
+      const scrollOffset = this.getOffset();
       const offsetKey = this.isHorizontal() ? 'left' : 'top';
-      const rect = elementIsDocumentOrWindow(scroller)
-        ? SortableUtils.getRect(wrapper)
-        : SortableUtils.getRect(wrapper, true, scroller as HTMLElement);
 
-      offset = this.offset + rect[offsetKey];
+      let distance = 0;
+      if (elementIsDocumentOrWindow(scroller)) {
+        const rect = SortableUtils.getRect(wrapper);
+        distance = rect[offsetKey];
+      } else {
+        const wrapperRect = SortableUtils.getRect(wrapper);
+        const scrollerRect = SortableUtils.getRect(scroller as HTMLElement);
+        distance = wrapperRect[offsetKey] - scrollerRect[offsetKey];
+      }
+
+      offset = scrollOffset + distance;
     }
 
     return offset;

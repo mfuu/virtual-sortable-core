@@ -9,12 +9,13 @@ export class Virtual<T> {
   public options: VirtualOptions<T>;
   public scrollEl!: HTMLElement;
   public direction: Direction = 'STATIONARY';
-  public sizeType: SizeType = 'INIT';
 
+  private sizeType: SizeType = 'INIT';
   private fixedSize: number = 0;
   private averageSize: number = 0;
   private totalMeasuredSize = 0;
   private anchor: Anchor<T> | null = null;
+  private correcting: boolean = false;
   private onScroll!: () => void;
 
   constructor(options: VirtualOptions<T>) {
@@ -206,39 +207,21 @@ export class Virtual<T> {
       this.fixedSize = 0;
     }
 
-    if (this.sizeType === 'DYNAMIC') {
-      this.updateAverageSize();
-    }
+    this.updateAverageSize();
+    this.scheduleCorrectOffset();
   }
 
   public updateAverageSize() {
-    if (!this.sizes.size) {
+    if (this.sizeType !== 'DYNAMIC') return;
+
+    if (this.sizes.size === 0) {
       this.averageSize = 0;
       return;
     }
 
-    this.averageSize = Math.round(this.totalMeasuredSize / this.sizes.size);
-  }
-
-  public correctOffset() {
-    if (this.anchor) {
-      const { newStart, oldStart, oldSizes } = this.anchor;
-      const { uniqueKeys } = this.options;
-
-      let diff = 0;
-      for (let i = newStart; i < oldStart; i++) {
-        const key = uniqueKeys[i];
-        const oldSize = oldSizes.get(key) || this.getItemSize();
-        const newSize = this.getSize(key);
-        diff += newSize - oldSize;
-      }
-
-      if (diff !== 0) {
-        const scrollOffset = this.getOffset();
-        this.scrollToOffset(scrollOffset + diff);
-      }
-
-      this.anchor = null;
+    // calculate the average size only once
+    if (!this.averageSize && this.sizes.size >= this.options.keeps) {
+      this.averageSize = Math.round(this.totalMeasuredSize / this.sizes.size);
     }
   }
 
@@ -381,6 +364,16 @@ export class Virtual<T> {
     this.options.onUpdate({ ...this.range }, rangeChanged);
   }
 
+  private scheduleCorrectOffset() {
+    if (this.correcting) return;
+
+    this.correcting = true;
+    Promise.resolve().then(() => {
+      this.correctAnchorOffset();
+      this.correcting = false;
+    });
+  }
+
   private recordAnchor(oldStart: number, newStart: number) {
     const { uniqueKeys } = this.options;
     const anchorKey = uniqueKeys[oldStart];
@@ -393,6 +386,44 @@ export class Virtual<T> {
       }
 
       this.anchor = { key: anchorKey, newStart, oldStart, oldSizes };
+    }
+  }
+
+  private correctAnchorOffset() {
+    if (!this.anchor) {
+      return;
+    }
+
+    const { newStart, oldStart, oldSizes } = this.anchor;
+    const { uniqueKeys } = this.options;
+
+    let diff = 0;
+    let allMeasured = true;
+
+    for (let i = newStart; i < oldStart; i++) {
+      const key = uniqueKeys[i];
+      const oldSize = oldSizes.get(key) || this.getItemSize();
+      const newSize = this.getSize(key);
+
+      diff += newSize - oldSize;
+
+      if (!this.sizes.has(key)) {
+        allMeasured = false;
+      }
+    }
+
+    if (diff !== 0) {
+      const scrollOffset = this.getOffset();
+      this.scrollToOffset(scrollOffset + diff);
+
+      for (let i = newStart; i < oldStart; i++) {
+        const key = uniqueKeys[i];
+        oldSizes.set(key, this.getSize(key));
+      }
+    }
+
+    if (allMeasured) {
+      this.anchor = null;
     }
   }
 
@@ -441,7 +472,11 @@ export class Virtual<T> {
   }
 
   private getItemSize() {
-    return this.isFixed() ? this.fixedSize : this.options.size || this.averageSize;
+    if (this.isFixed()) {
+      return this.fixedSize;
+    }
+
+    return this.options.size || this.averageSize;
   }
 
   private getScrollStartOffset() {

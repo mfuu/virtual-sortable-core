@@ -12,14 +12,6 @@ export type SizeType = 'INIT' | 'FIXED' | 'DYNAMIC';
 export type Direction = 'FRONT' | 'BEHIND' | 'STATIONARY';
 
 export type MethodNames<T> = {
-  [P in keyof T]: T[P] extends (...args: any[]) => any ? P : never;
-}[keyof T];
-
-export type MethodType<T, K extends MethodNames<T>> = T[K] extends (...args: any[]) => any
-  ? T[K]
-  : never;
-
-export type OptionMethodNames<T> = {
   [P in keyof T]: NonNullable<T[P]> extends (...args: any[]) => any ? P : never;
 }[keyof T];
 

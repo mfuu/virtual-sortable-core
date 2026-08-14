@@ -22,28 +22,6 @@ The core module consists of two main pillars:
    └──────────────────────┘      └──────────────────────┘
 ```
 
-## Features & Highly Optimized Algorithms
-
-### 1. $O(1)$ Constant-Time Running Average (`updateAverageSize`)
-
-In virtual lists with highly uneven item heights, the average height is continuously calculated to estimate the size of unrendered elements.
-
-* **Traditional Approach ($O(N)$)**: Summing up all measured element sizes by converting the Map to an array `[...sizes.values()].reduce()` scales linearly with the number of measured elements, introducing severe garbage collection (GC) and CPU pauses at 100k+ data volumes.
-* **Our Optimization ($O(1)$)**: We maintain an incremental running total (`totalMeasuredSize`) and item count on the fly. Whenever an item's size is recorded or updated, the running total is adjusted in $O(1)$ time. This eliminates heap allocations and Map iterations entirely.
-
-### 2. $O(\text{keeps})$ Upward Scrolling Anchor Compensation (`correctOffset`)
-
-When scrolling upwards, newly rendered items above the viewport are measured for the first time. If their actual heights differ from the estimated average size, the list layout shifts, causing the screen to jump or flicker.
-
-* **Traditional Approach ($O(N)$)**: Summing the absolute top offset of an anchor item from the start of the list is slow and causes major positioning jumps when the average size changes slightly (multiplying small fluctuations by huge indices).
-* **Our Optimization ($O(\text{keeps})$)**: We track the exact mathematical difference between the actual and estimated heights of **only the newly rendered elements** during that single scroll step. Since the number of elements rendered in one scroll tick is at most `keeps` (usually ~30), this takes less than a microsecond, maintains absolute mathematical accuracy, and guarantees perfect scrolling stability on lists of any size.
-
-### 3. Direction-Locked Batch Size Updates
-
-To prevent micro-jitters on scrollbars, the running average height is updated in batches (every `keeps` measured elements) and is strictly **locked during upward scrolling (`direction === 'FRONT'`)**.
-
-* When scrolling down, elements above the viewport are fully measured. Modifying the average height only affects unseen placeholder items below the viewport, shifting the scrollbar slider slightly while keeping the visible screen elements completely undisturbed.
-
 ## Configuration Options
 
 When instantiating `CoreService`, you pass an `options` configuration object containing both Virtual and Drag-and-Drop options:
@@ -96,9 +74,8 @@ interface Options<T> {
 * **`constructor(el: HTMLElement, options: Options<T>)`**: Initializes the virtual sorting instance.
 * **`destroy()`**: Destroys the sortable engine and removes all scroll event listeners to prevent memory leaks.
 * **`option<K extends keyof Options<T>>(key: K, value: Options<T>[K])`**: Sets or updates an option dynamically.
-* **`dispatchVirtualEvent<K>(method: K, ...args: any[])`**: Dynamically calls a public method of the underlying `Virtual` engine safely with full type-safety checks.
 
-### `Virtual` Class Methods (accessed via `dispatchVirtualEvent`)
+### `Virtual` Class Methods
 
 * **`getSize(key: T): number`**: Gets the measured size of a specific item key (or the fallback default/average size).
 * **`getOffset(): number`**: Returns the current scroll offset.
@@ -110,16 +87,3 @@ interface Options<T> {
 * **`isReachedBottom(): boolean`**: Returns true if the scroll viewport has reached the bottom.
 * **`updateRange(range?: Range)`**: Updates and recalibrates the visible rendering range manually.
 * **`updateItemSize(key: T, size: number)`**: Records or updates the measured height/width of a specific item.
-* **`correctOffset()`**: Performs the $O(\text{keeps})$ layout offset compensation to prevent screen jumps after render cycles.
-
-## Core Lifecycle State Flow
-
-1. **Instantiation**: `CoreService` creates a new `Virtual` scroll instance and a new `Sortable` instance.
-2. **Scroll / Render Loop**:
-   * Scroller scrolls $\rightarrow$ `Virtual` computes the visible item indices $\rightarrow$ `onUpdate(range)` triggers.
-   * Host framework (e.g. React) re-renders elements based on `range`.
-   * Newly mounted elements notify size changes $\rightarrow$ `updateItemSize` updates the incremental total size $\rightarrow$ `correctOffset` corrects scroll position in the layout phase before painting.
-3. **Sorting**:
-   * Item dragged $\rightarrow$ `onDrag` stores sorting indexes.
-   * Range updates dynamically during drag if sorting shifts visible boundaries.
-   * Item dropped $\rightarrow$ `onDrop` calculates the new index, modifies data arrays, and resets sorting states.

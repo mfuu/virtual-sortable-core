@@ -3,8 +3,6 @@ import type {
   CoreOptions,
   DropEvent,
   MethodNames,
-  MethodType,
-  OptionMethodNames,
   Range,
   ScrollEvent,
   VirtualOptions,
@@ -75,23 +73,6 @@ class CoreService<T> {
 
     if (SortableAttrs.includes(key)) {
       this.sortable.option(key as keyof SortableOptions, value);
-    }
-  }
-
-  public dispatchVirtualEvent<K extends MethodNames<Virtual<T>>>(
-    method: K,
-    ...args: Parameters<MethodType<Virtual<T>, K>>
-  ): ReturnType<MethodType<Virtual<T>, K>> {
-    if (method in this.virtual) {
-      const func = this.virtual[method];
-
-      if (typeof func === 'function') {
-        return (func as any).apply(this.virtual, args);
-      }
-
-      throw new Error(`Property ${String(method)} is not a function on Virtual.`);
-    } else {
-      throw new Error(`Method ${String(method)} does not exist on Virtual.`);
     }
   }
 
@@ -246,7 +227,7 @@ class CoreService<T> {
   }
 
   private dispatchEvent<
-    K extends OptionMethodNames<CoreOptions<T>> & ('onDrag' | 'onDrop' | 'onScroll' | 'onUpdate')
+    K extends MethodNames<CoreOptions<T>> & ('onDrag' | 'onDrop' | 'onScroll' | 'onUpdate')
   >(name: K, ...args: Parameters<NonNullable<CoreOptions<T>[K]>>) {
     // call only when the option exists
     if (name in this.options) {

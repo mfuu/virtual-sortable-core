@@ -55,7 +55,7 @@ export function isEqual(a: any, b: any) {
   return a == b;
 }
 
-export function getDataKey(item: any, dataKey: any | any[]) {
+export function getDataKey(item: any, dataKey: any) {
   return (
     !Array.isArray(dataKey) ? dataKey.replace(/\[/g, '.').replace(/\]/g, '.').split('.') : dataKey
   ).reduce((o: any, k: string) => (o || {})[k], item);

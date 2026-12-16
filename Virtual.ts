@@ -1,8 +1,11 @@
-import type { Anchor, Direction, Range, SizeType, VirtualOptions } from './types';
-import { debounce, elementIsDocumentOrWindow, SortableUtils, throttle } from './utils';
+import { ScrollAnchor } from './ScrollAnchor';
+import { SizeManager } from './SizeManager';
+import type { Cancelable, Direction, Range, VirtualOptions } from './types';
+import { debounce, isDocumentOrWindow, nextTick, SortableUtils, throttle } from './utils';
 
 export class Virtual<T> {
-  public sizes: Map<T, number> = new Map(); // store item size
+  public readonly sizeManager: SizeManager<T>;
+
   public range: Range = { start: 0, end: 0, front: 0, behind: 0 };
   public offset: number = 0;
   public buffer!: number;
@@ -10,16 +13,15 @@ export class Virtual<T> {
   public scrollEl!: HTMLElement;
   public direction: Direction = 'STATIONARY';
 
-  private sizeType: SizeType = 'INIT';
-  private fixedSize: number = 0;
-  private averageSize: number = 0;
-  private totalMeasuredSize = 0;
-  private anchor: Anchor<T> | null = null;
-  private correcting: boolean = false;
-  private onScroll!: () => void;
+  private readonly anchor = new ScrollAnchor<T>();
+  private anchorScheduled = false;
+  private destroyed = false;
+  private onScroll?: Cancelable;
 
   constructor(options: VirtualOptions<T>) {
     this.options = options;
+
+    const buffer = options.buffer;
 
     const defaults = {
       size: 0,
@@ -37,16 +39,22 @@ export class Virtual<T> {
       !(name in this.options) && (this.options[name] = defaults[name]);
     }
 
-    this.option('buffer', options.buffer);
+    this.sizeManager = new SizeManager(this.options);
+    this.sizeManager.setKeys(this.options.uniqueKeys);
 
+    this.option('buffer', buffer);
     this.updateScrollElement();
     this.updateOnScrollFunction();
     this.addScrollEventListener();
-    this.checkIfUpdate(0, options.keeps - 1);
+    this.updateRange(0);
+  }
+
+  public get sizes() {
+    return this.sizeManager.sizes;
   }
 
   public isFixed() {
-    return this.sizeType === 'FIXED';
+    return this.sizeManager.isFixedSize;
   }
 
   public isFront() {
@@ -62,7 +70,7 @@ export class Virtual<T> {
   }
 
   public getSize(key: T) {
-    return this.sizes.get(key) || this.getItemSize();
+    return this.sizeManager.getSize(key);
   }
 
   public getOffset() {
@@ -86,7 +94,9 @@ export class Virtual<T> {
   }
 
   public scrollToIndex(index: number, align: 'top' | 'bottom' | 'auto' = 'top') {
-    if (index >= this.options.uniqueKeys.length - 1) {
+    const keys = this.sizeManager.getKeys();
+
+    if (index >= keys.length - 1) {
       this.scrollToBottom();
       return;
     }
@@ -99,9 +109,8 @@ export class Virtual<T> {
     const offset = this.getOffset();
     const clientSize = this.getClientSize();
 
-    // calc item position
-    const itemSize = this.getSize(this.options.uniqueKeys[index]);
-    const itemTop = this.getOffsetByRange(0, index) + this.getScrollStartOffset();
+    const itemSize = this.sizeManager.getSize(keys[index]);
+    const itemTop = this.sizeManager.offsetAt(index) + this.getScrollStartOffset();
     const itemBottom = itemTop + itemSize;
     const viewportTop = offset;
     const viewportBottom = offset + clientSize;
@@ -117,8 +126,7 @@ export class Virtual<T> {
     if (align === 'top') {
       this.scrollToOffset(itemTop);
     } else if (align === 'bottom') {
-      const targetOffset = Math.max(0, itemBottom - clientSize);
-      this.scrollToOffset(targetOffset);
+      this.scrollToOffset(Math.max(0, itemBottom - clientSize));
     }
   }
 
@@ -143,118 +151,115 @@ export class Virtual<T> {
 
     this.options[key] = value;
 
-    if (key === 'buffer') {
-      if (value === undefined || value === null) {
-        this.buffer = Math.round(this.options.keeps / 3);
-      } else {
-        this.buffer = value as number;
-      }
-    }
-
     if (key === 'uniqueKeys') {
-      const keysSet = new Set(value as T[]);
-      this.sizes.forEach((v, k) => {
-        if (!keysSet.has(k)) {
-          this.totalMeasuredSize -= v;
-          this.sizes.delete(k);
-        }
-      });
-      this.updateAverageSize();
+      this.sizeManager.setKeys(value as T[]);
+      this.anchor.clear();
+    } else if (key === 'size') {
+      this.sizeManager.refreshOffsets();
+    } else if (key === 'buffer') {
+      this.buffer =
+        value === undefined || value === null
+          ? Math.round(this.options.keeps / 3)
+          : (value as number);
+    } else if (key === 'scroller' || key === 'debounceTime' || key === 'throttleTime') {
+      const prevScroller = key === 'scroller' ? oldValue : this.options.scroller;
+
+      if (prevScroller && this.onScroll) {
+        SortableUtils.off(prevScroller as HTMLElement, 'scroll', this.onScroll);
+      }
+
+      if (key === 'scroller') {
+        this.updateScrollElement();
+      }
+
+      this.updateOnScrollFunction();
+      this.addScrollEventListener();
     }
 
-    if (key === 'scroller') {
-      oldValue && SortableUtils.off(oldValue as HTMLElement, 'scroll', this.onScroll);
-      this.updateScrollElement();
-      this.addScrollEventListener();
+    if (key === 'keeps' || key === 'size' || key === 'uniqueKeys') {
+      this.updateRange(Math.min(this.range.start, Math.max(0, this.getLastIndex())));
     }
   }
 
-  public updateRange(range?: Range) {
-    if (range) {
-      this.handleUpdate(range.start);
-      return;
-    }
+  public destroy() {
+    this.destroyed = true;
+    this.anchor.clear();
 
-    let start = this.range.start;
-    start = Math.max(start, 0);
-
-    this.handleUpdate(start);
+    this.removeScrollEventListener();
   }
 
   public updateItemSize(key: T, size: number) {
-    if (!size) {
-      return;
-    }
+    if (!this.sizeManager.setSize(key, size)) return;
 
-    const oldSize = this.sizes.get(key);
-    if (oldSize === size) {
-      return;
-    }
+    if (this.anchorScheduled || this.destroyed) return;
 
-    if (oldSize === undefined) {
-      this.totalMeasuredSize += size;
-    } else {
-      this.totalMeasuredSize += size - oldSize;
-    }
+    this.anchorScheduled = true;
+    nextTick(() => {
+      this.anchorScheduled = false;
 
-    this.sizes.set(key, size);
+      if (this.destroyed) {
+        return;
+      }
 
-    if (this.sizeType === 'INIT') {
-      this.sizeType = 'FIXED';
-      this.fixedSize = size;
-    } else if (this.isFixed() && this.fixedSize !== size) {
-      this.sizeType = 'DYNAMIC';
-      this.fixedSize = 0;
-    }
-
-    this.updateAverageSize();
-    this.scheduleCorrectOffset();
+      const offset = this.anchor.compensate(this.getOffset(), this.sizeManager);
+      if (offset !== null) {
+        this.scrollToOffset(offset);
+      }
+    });
   }
 
-  public updateAverageSize() {
-    if (this.sizeType !== 'DYNAMIC') return;
+  public updateRange(start: number) {
+    const rangeChanged = this.range.start !== start;
 
-    if (this.sizes.size === 0) {
-      this.averageSize = 0;
-      return;
+    if (start < this.range.start) {
+      this.anchor.capture(this.range.start, start, this.sizeManager);
     }
 
-    // calculate the average size only once
-    if (!this.averageSize && this.sizes.size >= this.options.keeps) {
-      this.averageSize = Math.round(this.totalMeasuredSize / this.sizes.size);
-    }
+    this.range.start = start;
+    this.range.end = this.getEndByStart(start);
+    this.range.front = this.sizeManager.offsetAt(start);
+    this.range.behind = this.getBehindOffset();
+
+    this.options.onUpdate({ ...this.range }, rangeChanged);
   }
 
   public addScrollEventListener() {
-    if (this.options.scroller) {
+    if (this.options.scroller && this.onScroll) {
       SortableUtils.on(this.options.scroller as HTMLElement, 'scroll', this.onScroll);
     }
   }
 
   public removeScrollEventListener() {
-    if (this.options.scroller) {
+    this.onScroll?.cancel?.();
+
+    if (this.options.scroller && this.onScroll) {
       SortableUtils.off(this.options.scroller as HTMLElement, 'scroll', this.onScroll);
     }
   }
 
   private updateScrollElement() {
     const scroller = this.options.scroller;
-    if (elementIsDocumentOrWindow(scroller)) {
-      const scrollEl = document.scrollingElement || document.documentElement || document.body;
-      this.scrollEl = scrollEl as HTMLElement;
+    if (isDocumentOrWindow(scroller)) {
+      this.scrollEl = (document.scrollingElement ||
+        document.documentElement ||
+        document.body) as HTMLElement;
     } else {
       this.scrollEl = scroller as HTMLElement;
     }
   }
 
   private updateOnScrollFunction() {
+    this.onScroll?.cancel?.();
+
     const { debounceTime, throttleTime } = this.options;
     if (debounceTime) {
       this.onScroll = debounce(() => this.handleScroll(), debounceTime);
     } else if (throttleTime) {
       this.onScroll = throttle(() => this.handleScroll(), throttleTime);
     } else {
-      this.onScroll = () => this.handleScroll();
+      const direct = (() => this.handleScroll()) as Cancelable;
+      direct.cancel = () => {};
+      this.onScroll = direct;
     }
   }
 
@@ -271,10 +276,12 @@ export class Virtual<T> {
 
     this.offset = offset;
 
-    const top = this.isFront() && offset <= 0;
-    const bottom = this.isBehind() && clientSize + offset + 1 >= scrollSize;
-
-    this.options.onScroll({ top, bottom, offset, direction: this.direction });
+    this.options.onScroll({
+      top: this.isFront() && offset <= 0,
+      bottom: this.isBehind() && clientSize + offset + 1 >= scrollSize,
+      offset,
+      direction: this.direction,
+    });
 
     if (this.isFront()) {
       this.handleScrollFront();
@@ -289,8 +296,7 @@ export class Virtual<T> {
       return;
     }
 
-    const start = Math.max(scrolls - this.buffer, 0);
-    this.checkIfUpdate(start, this.getEndByStart(start));
+    this.detectRangeUpdate(Math.max(scrolls - this.buffer, 0));
   }
 
   private handleScrollBehind() {
@@ -299,167 +305,69 @@ export class Virtual<T> {
       return;
     }
 
-    this.checkIfUpdate(scrolls, this.getEndByStart(scrolls));
+    this.detectRangeUpdate(scrolls);
   }
 
   private getScrollItems() {
     const offset = this.offset - this.getScrollStartOffset();
+    const last = Math.max(0, this.sizeManager.getKeys().length - 1);
 
     if (offset <= 0) {
       return 0;
     }
 
     if (this.isFixed()) {
-      return Math.floor(offset / this.fixedSize);
+      return Math.min(Math.floor(offset / this.sizeManager.fixedSizeValue), last);
     }
 
     let low = 0;
-    let high = this.options.uniqueKeys.length;
-    let middle = 0;
-    let middleOffset = 0;
+    let high = last;
 
     while (low <= high) {
-      middle = low + Math.floor((high - low) / 2);
-      middleOffset = this.getOffsetByRange(0, middle);
+      const middle = low + Math.floor((high - low) / 2);
+      const middleOffset = this.sizeManager.offsetAt(middle);
 
       if (middleOffset === offset) {
         return middle;
-      } else if (middleOffset < offset) {
+      }
+
+      if (middleOffset < offset) {
         low = middle + 1;
-      } else if (middleOffset > offset) {
+      } else {
         high = middle - 1;
       }
     }
 
-    return low > 0 ? --low : 0;
+    return Math.max(0, Math.min(low > 0 ? --low : 0, last));
   }
 
-  private checkIfUpdate(start: number, end: number) {
+  private detectRangeUpdate(start: number) {
     const keeps = this.options.keeps;
-    const total = this.options.uniqueKeys.length;
+    const total = this.sizeManager.getKeys().length;
 
     if (total <= keeps) {
       start = 0;
-    } else if (end - start < keeps - 1) {
-      start = end - keeps + 1;
+    } else {
+      const end = this.getEndByStart(start);
+      if (end - start < keeps - 1) {
+        start = end - keeps + 1;
+      }
     }
 
     if (this.range.start !== start) {
-      this.handleUpdate(start);
-    }
-  }
-
-  private handleUpdate(start: number) {
-    const rangeChanged = this.range.start !== start;
-
-    if (start < this.range.start) {
-      this.recordAnchor(this.range.start, start);
-    }
-
-    this.range.start = start;
-    this.range.end = this.getEndByStart(start);
-    this.range.front = this.getFrontOffset();
-    this.range.behind = this.getBehindOffset();
-
-    this.options.onUpdate({ ...this.range }, rangeChanged);
-  }
-
-  private scheduleCorrectOffset() {
-    if (this.correcting) return;
-
-    this.correcting = true;
-    Promise.resolve().then(() => {
-      this.correctAnchorOffset();
-      this.correcting = false;
-    });
-  }
-
-  private recordAnchor(oldStart: number, newStart: number) {
-    const { uniqueKeys } = this.options;
-    const anchorKey = uniqueKeys[oldStart];
-
-    if (anchorKey !== undefined) {
-      const oldSizes = new Map<T, number>();
-      for (let i = newStart; i < oldStart; i++) {
-        const key = uniqueKeys[i];
-        oldSizes.set(key, this.getSize(key));
-      }
-
-      this.anchor = { key: anchorKey, newStart, oldStart, oldSizes };
-    }
-  }
-
-  private correctAnchorOffset() {
-    if (!this.anchor) {
-      return;
-    }
-
-    const { newStart, oldStart, oldSizes } = this.anchor;
-    const { uniqueKeys } = this.options;
-
-    let diff = 0;
-    let allMeasured = true;
-
-    for (let i = newStart; i < oldStart; i++) {
-      const key = uniqueKeys[i];
-      const oldSize = oldSizes.get(key) || this.getItemSize();
-      const newSize = this.getSize(key);
-
-      diff += newSize - oldSize;
-
-      if (!this.sizes.has(key)) {
-        allMeasured = false;
-      }
-    }
-
-    if (diff !== 0) {
-      const scrollOffset = this.getOffset();
-      this.scrollToOffset(scrollOffset + diff);
-
-      for (let i = newStart; i < oldStart; i++) {
-        const key = uniqueKeys[i];
-        oldSizes.set(key, this.getSize(key));
-      }
-    }
-
-    if (allMeasured) {
-      this.anchor = null;
-    }
-  }
-
-  private getFrontOffset() {
-    if (this.isFixed()) {
-      return this.fixedSize * this.range.start;
-    } else {
-      return this.getOffsetByRange(0, this.range.start);
+      this.updateRange(start);
     }
   }
 
   private getBehindOffset() {
-    const end = this.range.end;
+    const start = this.range.end + 1;
     const last = this.getLastIndex();
 
-    if (this.isFixed()) {
-      return (last - end) * this.fixedSize;
-    }
-
-    return (last - end) * this.getItemSize();
-  }
-
-  private getOffsetByRange(start: number, end: number) {
-    if (start >= end) {
+    if (start > last) {
       return 0;
     }
 
-    const itemSize = this.getItemSize();
-
-    let offset = 0;
-    for (let i = start; i < end; i++) {
-      const size = this.sizes.get(this.options.uniqueKeys[i]);
-      offset = offset + (typeof size === 'number' ? size : itemSize);
-    }
-
-    return offset;
+    return this.sizeManager.offsetBetween(start, last + 1);
   }
 
   private getEndByStart(start: number) {
@@ -467,43 +375,28 @@ export class Virtual<T> {
   }
 
   private getLastIndex() {
-    const { uniqueKeys, keeps } = this.options;
-    return uniqueKeys.length > 0 ? uniqueKeys.length - 1 : keeps - 1;
-  }
-
-  private getItemSize() {
-    if (this.isFixed()) {
-      return this.fixedSize;
-    }
-
-    return this.options.size || this.averageSize;
+    const sizeKeys = this.sizeManager.getKeys();
+    return sizeKeys.length > 0 ? sizeKeys.length - 1 : this.options.keeps - 1;
   }
 
   private getScrollStartOffset() {
     const { wrapper, scroller } = this.options;
 
-    if (scroller === wrapper) {
+    if (!scroller || !wrapper || scroller === wrapper) {
       return 0;
     }
 
-    let offset = 0;
-    if (scroller && wrapper) {
-      const scrollOffset = this.getOffset();
-      const offsetKey = this.isHorizontal() ? 'left' : 'top';
+    const scrollOffset = this.getOffset();
+    const offsetKey = this.isHorizontal() ? 'left' : 'top';
 
-      let distance = 0;
-      if (elementIsDocumentOrWindow(scroller)) {
-        const rect = SortableUtils.getRect(wrapper);
-        distance = rect[offsetKey];
-      } else {
-        const wrapperRect = SortableUtils.getRect(wrapper);
-        const scrollerRect = SortableUtils.getRect(scroller as HTMLElement);
-        distance = wrapperRect[offsetKey] - scrollerRect[offsetKey];
-      }
-
-      offset = scrollOffset + distance;
+    if (isDocumentOrWindow(scroller)) {
+      return scrollOffset + SortableUtils.getRect(wrapper)[offsetKey];
     }
 
-    return offset;
+    return (
+      scrollOffset +
+      SortableUtils.getRect(wrapper)[offsetKey] -
+      SortableUtils.getRect(scroller as HTMLElement)[offsetKey]
+    );
   }
 }

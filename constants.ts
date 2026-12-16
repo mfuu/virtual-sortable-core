@@ -1,0 +1,31 @@
+export const SortableAttrs = [
+  'delay',
+  'group',
+  'handle',
+  'lockAxis',
+  'disabled',
+  'sortable',
+  'draggable',
+  'animation',
+  'autoScroll',
+  'ghostClass',
+  'ghostStyle',
+  'chosenClass',
+  'scrollSpeed',
+  'appendToBody',
+  'ghostContainer',
+  'scrollThreshold',
+  'delayOnTouchOnly',
+  'placeholderClass',
+  'dropOnAnimationEnd',
+];
+
+export const VirtualAttrs = [
+  'size',
+  'keeps',
+  'buffer',
+  'scroller',
+  'direction',
+  'debounceTime',
+  'throttleTime',
+];

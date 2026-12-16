@@ -5,6 +5,24 @@ import Sortable, {
   type SortableEvent,
 } from 'sortable-dnd';
 
+type Primitive = string | number | boolean | bigint | symbol | null | undefined | Function;
+
+type NextPath<K extends string, V> = V extends Primitive
+  ? K
+  : V extends readonly (infer U)[]
+  ? K | `${K}.${number}` | `${K}.${number}.${KeyPath<U>}`
+  : K | `${K}.${KeyPath<V>}`;
+
+export type KeyPath<T> = T extends Primitive
+  ? never
+  : T extends readonly (infer U)[]
+  ? `${number}` | `${number}.${KeyPath<U>}`
+  : {
+      [K in Extract<keyof T, string>]: NextPath<K, T[K]>;
+    }[Extract<keyof T, string>];
+
+export type KeySegment = string | number | symbol;
+
 export type Func = (...args: any[]) => any;
 
 export type SizeType = 'INIT' | 'FIXED' | 'DYNAMIC';
@@ -15,11 +33,9 @@ export type MethodNames<T> = {
   [P in keyof T]: NonNullable<T[P]> extends (...args: any[]) => any ? P : never;
 }[keyof T];
 
-export interface Anchor<T> {
-  key: T;
-  newStart: number;
-  oldStart: number;
-  oldSizes: Map<T, number>;
+export interface Cancelable {
+  (...args: any[]): void;
+  cancel(): void;
 }
 
 export interface Range {
@@ -86,8 +102,6 @@ export interface SortableOptions<T> {
   placeholderClass?: string;
   onDrag?: (event: DragEvent<T>) => void;
   onDrop?: (event: DropEvent<T>) => void;
-  onChoose?: (event: SortableEvent) => void;
-  onUnchoose?: (event: SortableEvent) => void;
 }
 
 export type CoreOptions<T> = SortableOptions<T> & VirtualOptions<T>;

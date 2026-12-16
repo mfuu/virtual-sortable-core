@@ -1,67 +1,119 @@
 import Sortable from 'sortable-dnd';
-import type { Func } from './types';
+import type { Cancelable, Func, KeyPath, KeySegment } from './types';
 
-export function throttle(fn: Func, wait: number) {
+export function nextTick(task: () => void) {
+  if (typeof queueMicrotask === 'function') {
+    queueMicrotask(task);
+  } else if (typeof Promise !== 'undefined') {
+    Promise.resolve().then(task);
+  } else if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') {
+    const node = document.createTextNode('');
+    const observer = new MutationObserver(() => {
+      observer.disconnect();
+      task();
+    });
+    observer.observe(node, { characterData: true });
+    node.data = String(Math.random());
+  } else {
+    setTimeout(task, 0);
+  }
+}
+
+export function throttle(fn: Func, wait: number): Cancelable {
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let pendingArgs: any[] | null = null;
+  let pendingThis: unknown = null;
 
-  const result = function (this: unknown, ...args: Parameters<Func>) {
-    if (timer) return;
-
-    if (wait <= 0) {
-      fn.apply(this, args);
-    } else {
-      timer = setTimeout(() => {
-        timer = null;
-        fn.apply(this, args);
-      }, wait);
-    }
-  };
-
-  result['cancel'] = function () {
-    if (timer) {
+  const flush = () => {
+    if (timer !== null) {
       clearTimeout(timer);
       timer = null;
     }
+
+    if (pendingArgs) {
+      const args = pendingArgs;
+      const context = pendingThis;
+      pendingArgs = null;
+      fn.apply(context, args);
+    }
+  };
+
+  const result = function (this: unknown, ...args: any[]) {
+    if (timer === null) {
+      fn.apply(this, args);
+      timer = setTimeout(flush, Math.max(0, wait));
+    } else {
+      pendingArgs = args;
+      pendingThis = this;
+    }
+  } as Cancelable;
+
+  result.cancel = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+    timer = null;
+    pendingArgs = null;
   };
 
   return result;
 }
 
-export function debounce(fn: Func, wait: number) {
-  const throttled = throttle(fn, wait);
-  const result = function (this: unknown, ...args: Parameters<Func>) {
-    throttled['cancel']();
-    throttled.apply(this, args);
+export function debounce(fn: Func, wait: number): Cancelable {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let pendingArgs: any[] | null = null;
+  let pendingThis: unknown = null;
+
+  const flush = () => {
+    timer = null;
+
+    if (pendingArgs) {
+      const args = pendingArgs;
+      const context = pendingThis;
+      pendingArgs = null;
+      fn.apply(context, args);
+    }
   };
 
-  result['cancel'] = function () {
-    throttled['cancel']();
+  const result = function (this: unknown, ...args: any[]) {
+    pendingArgs = args;
+    pendingThis = this;
+
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+
+    if (wait <= 0) {
+      flush();
+    } else {
+      timer = setTimeout(flush, wait);
+    }
+  } as Cancelable;
+
+  result.cancel = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+    timer = null;
+    pendingArgs = null;
   };
 
   return result;
 }
 
-export function isEqual(a: any, b: any) {
-  // 0 & -0
-  if (a === 0 && b === 0) {
-    return 1 / a === 1 / b;
+export function getDataKey<T>(item: T, dataKey: KeyPath<T> | readonly KeySegment[]) {
+  if (typeof dataKey === 'string') {
+    return dataKey
+      .replace(/\[/g, '.')
+      .replace(/\]/g, '.')
+      .split('.')
+      .reduce((o: any, k: string) => (o || {})[k], item);
   }
 
-  // NaN
-  if (Number.isNaN(a) && Number.isNaN(b)) {
-    return true;
-  }
-
-  return a == b;
+  return dataKey.reduce((o: any, k: KeySegment) => (o || {})[k], item);
 }
 
-export function getDataKey(item: any, dataKey: any) {
-  return (
-    !Array.isArray(dataKey) ? dataKey.replace(/\[/g, '.').replace(/\]/g, '.').split('.') : dataKey
-  ).reduce((o: any, k: string) => (o || {})[k], item);
-}
-
-export function elementIsDocumentOrWindow(element: HTMLElement | Document | Window) {
+export function isDocumentOrWindow(element: HTMLElement | Document | Window) {
   return (element instanceof Document && element.nodeType === 9) || element instanceof Window;
 }
 
